@@ -11,6 +11,7 @@ from scrapling import StealthyFetcher
 from utils.shared import args, proxies, save_folder, page_size, finalize_folder
 from utils.file import sanitize_filename, get_file_ext, download_image
 from utils.interceptor import intercept_request, intercept_response, TotalCounter
+from utils.doodle_index import load_index, query_index
 
 # 如果指定了 --dedupe 参数，只执行去重操作
 if args.dedupe:
@@ -215,6 +216,28 @@ def run():
                 with open(args.info_file, 'r', encoding='utf-8') as json_file:
                     images_info = json.load(json_file)
                 pbar.update(25)
+            elif args.index:
+                if not os.path.exists(args.index):
+                    print(f"错误：索引不存在: {args.index}，请先运行 python build_index.py")
+                    return
+                matched = query_index(load_index(args.index), args.query, only_gif=bool(args.only_gif))
+                idx_offset = ((args.page_start or 1) - 1) * page_size
+                name_counts = {}
+                for d in matched[idx_offset:idx_offset + args.limit]:
+                    name = sanitize_filename(d['title'])
+                    name_counts[name] = name_counts.get(name, 0) + 1
+                    if name_counts[name] > 1:
+                        name = f"{name} ({name_counts[name]})"
+                    images_info.append({
+                        'src': d['image'],
+                        'name': name
+                    })
+                print(f"索引中匹配到 {len(matched)} 条，将下载 {len(images_info)} 张")
+
+                pbar.update(25)
+                os.makedirs(save_folder, exist_ok=True)
+                with open(f"{save_folder}images_info.json", 'w', encoding='utf-8') as json_file:
+                    json.dump(images_info, json_file, ensure_ascii=False, indent=4)
             else:
                 # Initialize Scrapling fetcher with built-in anti-detection
                 fetcher = StealthyFetcher()

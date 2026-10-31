@@ -38,6 +38,20 @@ python doodles.py --query="title_like=Mother's Day" --proxy=http://127.0.0.1:108
 | `--page_start`       | int  | start page                                                                | None                   | ×        |
 | `--info_file`        | str  | info json file(fail_info.json eg.), skip browser                          | None                   | ×        |
 | `--dedupe`           | str  | deduplicate images in specified directory by MD5 hash (standalone mode)   | None                   | ×        |
+| `--index`            | str  | query a local index built by `build_index.py`, skip browser               | None                   | ×        |
+
+### download via local index (recommended)
+
+The search page API requires a reCAPTCHA token and often returns `null` for automated browsers. Instead, build a local index from `sitemap.xml` and the static doodle pages (no reCAPTCHA involved):
+
+```bash
+# first run fetches ~6400 pages (about 20 min); later runs only fetch new/changed pages
+python build_index.py --proxy=http://127.0.0.1:10808
+
+python doodles.py --index=doodles_index.json --query="topic_tags=halloween" --proxy=http://127.0.0.1:10808
+```
+
+`--query` supports `topic_tags`, `title_like` and `form_tags` in index mode. `build_index.py` can be interrupted with Ctrl+C and resumed.
 
 ### deduplicate images
 
