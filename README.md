@@ -11,13 +11,60 @@ python -m patchright install chromium
 # python -m patchright install chromium
 ```
 
-### run
+`patchright install chromium` is only needed for the browser mode. The recommended index mode below uses plain HTTP requests.
 
-```
-python doodles.py [ARGUMENTS]
+### run (recommended: local index)
+
+The search page API requires a reCAPTCHA token and often returns `null` for automated browsers, so the browser mode frequently ends with 0 images. Index mode avoids it: `build_index.py` reads `sitemap.xml`, the home page and the static doodle pages (no reCAPTCHA), and saves the metadata to `doodles_index.json`. `doodles.py --index` then filters that file locally and downloads the images.
+
+#### step 1: build or update the index
+
+```bash
+python build_index.py --proxy=http://127.0.0.1:10808
 ```
 
-#### example
+- The first run fetches ~6400 pages and takes about 20 minutes. Press Ctrl+C at any time; the next run continues from where it stopped.
+- Later runs only fetch new or changed pages and take a few seconds. **Run it again before each download** so the newest doodles are included. The sitemap can lag behind by weeks, so new doodles are picked up from the home page.
+- Pages that failed are retried on the next run.
+
+| arg            | type | desc                   | default              |
+| -------------- | ---- | ---------------------- | -------------------- |
+| `--proxy`      | str  | proxy address          | None                 |
+| `--index_file` | str  | index json path        | `doodles_index.json` |
+| `--workers`    | int  | concurrent requests    | 8                    |
+| `--full`       | int  | refetch every page     | 0                    |
+
+#### step 2: download
+
+```bash
+python doodles.py --index=doodles_index.json --query="topic_tags=halloween" --proxy=http://127.0.0.1:10808
+```
+
+Images are saved to `./images/<timestamp>_<keyword>/` together with `images_info.json` and `fail_info.json`. The folder has a `_tmp` suffix while downloading, which is removed when the task finishes.
+
+Supported `--query` keys in index mode (combine them with `&`):
+
+| query                         | matches                                                    |
+| ----------------------------- | ---------------------------------------------------------- |
+| `topic_tags=halloween`        | doodles tagged with the topic; case and punctuation are ignored, so `Mother's Day` and `Football/Soccer` work |
+| `topic_tags=halloween,space`  | doodles tagged with any of the listed topics               |
+| `title_like=World Cup 2026`   | titles containing the text (case-insensitive)              |
+| `form_tags=interactive game`  | doodles of the given form: `still image`, `animated gif`, `interactive game`, `slideshow`, `video` |
+| `topic_tags=halloween&form_tags=interactive game` | both conditions must match                     |
+
+`--only_gif=1`, `--limit` and `--page_start` also work in index mode. Results are sorted newest first.
+
+#### step 3: retry failed downloads
+
+If the summary reports failed images, re-download only the missing ones into the same folder:
+
+```bash
+python doodles.py --retry="./images/20261031135739917_halloween" --proxy=http://127.0.0.1:10808
+```
+
+### run (browser mode)
+
+Without `--index`, `doodles.py` opens the search page in a stealth browser and reads the results from it. This depends on the reCAPTCHA score and often fails.
 
 ```
 python doodles.py --query="title_like=Mother's Day" --proxy=http://127.0.0.1:10810 --timeout=180000
@@ -39,19 +86,9 @@ python doodles.py --query="title_like=Mother's Day" --proxy=http://127.0.0.1:108
 | `--info_file`        | str  | info json file(fail_info.json eg.), skip browser                          | None                   | ×        |
 | `--dedupe`           | str  | deduplicate images in specified directory by MD5 hash (standalone mode)   | None                   | ×        |
 | `--index`            | str  | query a local index built by `build_index.py`, skip browser               | None                   | ×        |
-
-### download via local index (recommended)
-
-The search page API requires a reCAPTCHA token and often returns `null` for automated browsers. Instead, build a local index from `sitemap.xml` and the static doodle pages (no reCAPTCHA involved):
-
-```bash
-# first run fetches ~6400 pages (about 20 min); later runs only fetch new/changed pages
-python build_index.py --proxy=http://127.0.0.1:10808
-
-python doodles.py --index=doodles_index.json --query="topic_tags=halloween" --proxy=http://127.0.0.1:10808
-```
-
-`--query` supports `topic_tags`, `title_like` and `form_tags` in index mode. `build_index.py` can be interrupted with Ctrl+C and resumed.
+| `--retry`            | str  | re-download missing images in a finished folder using its `images_info.json` | None                | ×        |
+| `--download_timeout` | int  | per-request download timeout in seconds                                   | 10                     | ×        |
+| `--download_retries` | int  | extra download attempts after the first                                   | 2                      | ×        |
 
 ### deduplicate images
 

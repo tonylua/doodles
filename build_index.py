@@ -13,7 +13,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import requests
 from tqdm import tqdm
-from utils.doodle_index import SITEMAP_URL, DEFAULT_INDEX_FILE, parse_sitemap, parse_doodle_page, load_index
+from utils.doodle_index import (HOME_URL, SITEMAP_URL, DEFAULT_INDEX_FILE, parse_sitemap,
+                                parse_home_links, parse_doodle_page, load_index)
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument('--proxy', type=str, help='proxy address', default=None)
@@ -62,6 +63,11 @@ def main():
 
     print(f"读取 sitemap: {SITEMAP_URL}")
     sitemap = parse_sitemap(get(SITEMAP_URL))
+    # sitemap 更新滞后，补上首页里的最新 doodle（lastmod 记为空，抓过一次后不再重复抓）
+    extra = parse_home_links(get(HOME_URL) or '') - sitemap.keys()
+    sitemap.update(dict.fromkeys(extra, ''))
+    if extra:
+        print(f"首页补充 {len(extra)} 个 sitemap 中没有的详情页")
     todo = [url for url, lastmod in sitemap.items()
             if args.full or url not in doodles or doodles[url].get('lastmod') != lastmod]
     print(f"sitemap 共 {len(sitemap)} 个详情页，索引已有 {len(doodles)} 条，本次需抓取 {len(todo)} 个")

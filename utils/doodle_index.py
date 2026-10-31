@@ -4,6 +4,7 @@ import html
 from datetime import datetime
 from urllib.parse import parse_qsl
 
+HOME_URL = "https://doodles.google/"
 SITEMAP_URL = "https://doodles.google/sitemap.xml"
 DEFAULT_INDEX_FILE = "doodles_index.json"
 
@@ -11,6 +12,7 @@ _URL_RE = re.compile(r'<url>\s*<loc>([^<]+)</loc>(?:\s*<lastmod>([^<]+)</lastmod
 _DATALAYER_RE = re.compile(r"^\s*doodle(Topics|Form|Title|ArtStyle):\s*'(.*)',?\s*$", re.M)
 _OG_IMAGE_RE = re.compile(r'<meta property="og:image" content="([^"]*)"')
 _DATE_RE = re.compile(r'<p class="date">\s*([^<]+?)\s*</p>')
+_HOME_LINK_RE = re.compile(r'href="(/doodle/[^"/]+/)"')
 
 
 def parse_sitemap(xml):
@@ -20,6 +22,11 @@ def parse_sitemap(xml):
         for loc, lastmod in _URL_RE.findall(xml)
         if '/doodle/' in loc
     }
+
+
+def parse_home_links(page_html):
+    """首页上的 /doodle/ 详情页链接（sitemap 更新滞后，最新的 doodle 只在首页出现）"""
+    return {HOME_URL.rstrip('/') + path for path in _HOME_LINK_RE.findall(page_html)}
 
 
 def _split(value):
