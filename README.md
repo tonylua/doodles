@@ -1,137 +1,79 @@
-## 1. download doodles
+## 1. 下载 doodles
 
-### install
+### 安装
 
 ```bash
 uv sync
-python -m patchright install chromium
-
-# or with pip:
-# pip install scrapling patchright curl-cffi msgspec browserforge tqdm requests pillow
-# python -m patchright install chromium
+python -m patchright install chromium   # 仅浏览器模式需要
 ```
 
-`patchright install chromium` is only needed for the browser mode. The recommended index mode below uses plain HTTP requests.
-
-### run (recommended: local index)
-
-The search page API requires a reCAPTCHA token and often returns `null` for automated browsers, so the browser mode frequently ends with 0 images. Index mode avoids it: `build_index.py` reads `sitemap.xml`, the home page and the static doodle pages (no reCAPTCHA), and saves the metadata to `doodles_index.json`. `doodles.py --index` then filters that file locally and downloads the images.
-
-#### step 1: build or update the index
+### 下载
 
 ```bash
-python build_index.py --proxy=http://127.0.0.1:10808
+python doodles.py --query="topic_tags=halloween" --proxy=http://127.0.0.1:10808
 ```
 
-- The first run fetches ~6400 pages and takes about 20 minutes. Press Ctrl+C at any time; the next run continues from where it stopped.
-- Later runs only fetch new or changed pages and take a few seconds. **Run it again before each download** so the newest doodles are included. The sitemap can lag behind by weeks, so new doodles are picked up from the home page.
-- Pages that failed are retried on the next run.
+- 下载前会自动更新本地索引 `doodles_index.json`。首次构建约 20 分钟，可 Ctrl+C 中断，下次续上；之后只需几秒。
+- 图片保存在 `./images/<时间戳>_<关键字>/`。
 
-| arg            | type | desc                   | default              |
-| -------------- | ---- | ---------------------- | -------------------- |
-| `--proxy`      | str  | proxy address          | None                 |
-| `--index_file` | str  | index json path        | `doodles_index.json` |
-| `--workers`    | int  | concurrent requests    | 8                    |
-| `--full`       | int  | refetch every page     | 0                    |
+`--query` 写法：
 
-#### step 2: download
+| 写法 | 含义 |
+| --- | --- |
+| `topic_tags=halloween` | 按主题，忽略大小写和标点 |
+| `topic_tags=halloween,space` | 满足任一主题 |
+| `title_like=World Cup 2026` | 标题包含该文字 |
+| `form_tags=animated gif` | 按形式：`still image` / `animated gif` / `interactive game` / `slideshow` / `video` |
+| `topic_tags=halloween&form_tags=video` | 同时满足 |
 
-```bash
-python doodles.py --index=doodles_index.json --query="topic_tags=halloween" --proxy=http://127.0.0.1:10808
-```
-
-Images are saved to `./images/<timestamp>_<keyword>/` together with `images_info.json` and `fail_info.json`. The folder has a `_tmp` suffix while downloading, which is removed when the task finishes.
-
-Supported `--query` keys in index mode (combine them with `&`):
-
-| query                         | matches                                                    |
-| ----------------------------- | ---------------------------------------------------------- |
-| `topic_tags=halloween`        | doodles tagged with the topic; case and punctuation are ignored, so `Mother's Day` and `Football/Soccer` work |
-| `topic_tags=halloween,space`  | doodles tagged with any of the listed topics               |
-| `title_like=World Cup 2026`   | titles containing the text (case-insensitive)              |
-| `form_tags=interactive game`  | doodles of the given form: `still image`, `animated gif`, `interactive game`, `slideshow`, `video` |
-| `topic_tags=halloween&form_tags=interactive game` | both conditions must match                     |
-
-`--only_gif=1`, `--limit` and `--page_start` also work in index mode. Results are sorted newest first.
-
-#### step 3: retry failed downloads
-
-If the summary reports failed images, re-download only the missing ones into the same folder:
+### 重新下载失败的图片
 
 ```bash
 python doodles.py --retry="./images/20261031135739917_halloween" --proxy=http://127.0.0.1:10808
 ```
 
-### run (browser mode)
-
-Without `--index`, `doodles.py` opens the search page in a stealth browser and reads the results from it. This depends on the reCAPTCHA score and often fails.
-
-```
-python doodles.py --query="title_like=Mother's Day" --proxy=http://127.0.0.1:10810 --timeout=180000
-```
-
-### arguments
-
-| arg                  | type | desc                                                                      | default                | required |
-| -------------------- | ---- | ------------------------------------------------------------------------- | ---------------------- | -------- |
-| `--query`            | str  | a query string of doodle like `title_like=foo`, `topic_tags=bar` ... etc. | None                   | √        |
-| `--proxy`            | str  | proxy address                                                             | None                   | ×        |
-| `--dir`              | str  | output dir                                                                | `./images/<timestamp>` | ×        |
-| `--timeout`          | int  | timeout in milliseconds                                                   | 90000                  | ×        |
-| `--nextpage_timeout` | int  | timeout in milliseconds                                                   | 30000                  | ×        |
-| `--open`             | int  | open browser                                                              | 0                      | ×        |
-| `--only_gif`         | int  | only gif                                                                  | 0                      | ×        |
-| `--limit`            | int  | total limit                                                               | 999                    | ×        |
-| `--page_start`       | int  | start page                                                                | None                   | ×        |
-| `--info_file`        | str  | info json file(fail_info.json eg.), skip browser                          | None                   | ×        |
-| `--dedupe`           | str  | deduplicate images in specified directory by MD5 hash (standalone mode)   | None                   | ×        |
-| `--index`            | str  | query a local index built by `build_index.py`, skip browser               | None                   | ×        |
-| `--retry`            | str  | re-download missing images in a finished folder using its `images_info.json` | None                | ×        |
-| `--download_timeout` | int  | per-request download timeout in seconds                                   | 10                     | ×        |
-| `--download_retries` | int  | extra download attempts after the first                                   | 2                      | ×        |
-
-### deduplicate images
-
-Remove duplicate images from a directory based on MD5 hash:
+### 去重
 
 ```bash
-python doodles.py --dedupe="./images/20260310175703"
+python doodles.py --dedupe="./images/20261031135739917_halloween"
 ```
 
-This will scan all images in the specified directory, calculate MD5 hashes, and delete duplicate files (keeping the first occurrence).
+### 常用参数
+
+| 参数 | 说明 | 默认 |
+| --- | --- | --- |
+| `--query` | 查询条件，见上表 | |
+| `--proxy` | 代理地址 | |
+| `--update_index` | 下载前是否更新索引 | 1 |
+| `--browser` | 改用浏览器打开搜索页（常因 reCAPTCHA 失败） | 0 |
+| `--only_gif` | 只下载 gif | 0 |
+| `--limit` | 最多下载张数 | 999 |
+| `--dir` | 输出目录 | `./images` |
+| `--retry` | 对已有目录补下载缺失图片 | |
+| `--dedupe` | 按 MD5 删除目录中的重复图片 | |
+
+完整参数见 `python doodles.py -h`。也可以单独运行 `python build_index.py --proxy=...` 提前建好索引。
 
 ---
 
-## 2. doodles to video
+## 2. 生成视频
 
-### install
+### 安装
 
-- win: download ffmpeg and set system PATH
-- uv sync
-- if on windows, install the font file first
+- 下载 ffmpeg 并加入 PATH
+- `uv sync`
+- Windows 下先安装字体文件 `sounso.ttf`
 
-### run
+### 单个目录
 
-#### Single directory mode
-
-```
-python .\trans2video.py [images_dir] [output_video_name]
+```bash
+python trans2video.py ./images/20261031135739917_halloween "Halloween.mp4"
 ```
 
-#### example
+### 合并多个主题
 
-```
-python .\trans2video.py .\images\20250511160708\ "LaborDay.mp4"
-```
-
-#### Aggregate mode
-
-Combine multiple topic directories into a single video using `--aggregate`:
-
-```
-python .\trans2video.py --aggregate="Games" Output.mp4
+```bash
+python trans2video.py --aggregate="Games" Games.mp4
 ```
 
-This will collect all images from directories matching the aggregate topic and its subtopics (e.g., "Games", "Board Games", "Video Games") in the `images/` folder, deduplicate them by MD5 hash, and create a single video.
-
-Available aggregates can be found in `topics_aggregated.json`.
+把 `images/` 下属于该主题及其子主题的目录合并成一个视频，自动去重。可用主题见 `topics_aggregated.json`。

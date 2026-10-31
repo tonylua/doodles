@@ -129,6 +129,18 @@ function cleanupTopicTmpFolder(imagesFolder, topicKey) {
   return deleted;
 }
 
+// Update the local doodle index once, so parallel workers don't all build it
+function updateIndex(baseDir) {
+  return new Promise((resolve) => {
+    const cmd = process.platform === 'win32' ? 'python' : 'python3';
+    const proc = spawn(cmd, [path.join(baseDir, 'build_index.py')], {
+      cwd: baseDir,
+      stdio: ['ignore', 'inherit', 'inherit']
+    });
+    proc.on('close', (code) => resolve(code === 0));
+  });
+}
+
 // Download a single topic
 async function downloadTopic(topicKey, topicChinese, baseDir, imagesFolder) {
   return new Promise((resolve) => {
@@ -182,6 +194,10 @@ async function main() {
 
   // Cleanup before starting
   cleanupInvalidFolders(imagesFolder);
+
+  if (!(await updateIndex(baseDir))) {
+    console.log('⚠️  Index update failed, workers will use the existing index if there is one');
+  }
 
   let skipped = 0;
   let completed = 0;

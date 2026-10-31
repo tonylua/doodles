@@ -3,6 +3,7 @@ import re
 import json
 import math
 import random
+import time
 import hashlib
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +12,8 @@ from scrapling import StealthyFetcher
 from utils.shared import args, proxies, save_folder, page_size, finalize_folder
 from utils.file import sanitize_filename, get_file_ext, download_image
 from utils.interceptor import intercept_request, intercept_response, TotalCounter
-from utils.doodle_index import load_index, query_index
+from utils.doodle_index import DEFAULT_INDEX_FILE, load_index, query_index
+from utils.index_builder import update_index
 
 # 如果指定了 --dedupe 参数，只执行去重操作
 if args.dedupe:
@@ -206,9 +208,37 @@ def extract_keyword_from_query(query):
     
     return None
 
+# 索引在这段时间内更新过就不再联网检查（bunch.js 并行跑多个 topic 时只需更新一次）
+INDEX_FRESH_SECONDS = 600
+
+def load_or_update_index(index_file):
+    """下载前先增量更新索引；联网失败时退回使用已有索引"""
+    exists = os.path.exists(index_file)
+    if not args.update_index or (exists and time.time() - os.path.getmtime(index_file) < INDEX_FRESH_SECONDS):
+        return load_index(index_file) if exists else None
+    if not exists:
+        print(f"索引不存在，开始首次构建（约 20 分钟，可 Ctrl+C 中断，下次运行会续上）: {index_file}")
+    try:
+        return update_index(index_file, proxy=args.proxy)
+    except Exception as e:
+        if not exists:
+            raise
+        print(f"⚠️ 更新索引失败，使用已有索引: {e}")
+        return load_index(index_file)
+
 def run():
     images_info = []
     fail_info = []
+
+    index = None
+    if not args.browser and not args.info_file:
+        try:
+            index = load_or_update_index(DEFAULT_INDEX_FILE)
+        except KeyboardInterrupt:
+            exit(130)
+        if index is None:
+            print(f"错误：索引不存在: {DEFAULT_INDEX_FILE}（--update_index=0 时不会自动构建）")
+            return
 
     try:
         with tqdm(total=100) as pbar:
@@ -216,11 +246,8 @@ def run():
                 with open(args.info_file, 'r', encoding='utf-8') as json_file:
                     images_info = json.load(json_file)
                 pbar.update(25)
-            elif args.index:
-                if not os.path.exists(args.index):
-                    print(f"错误：索引不存在: {args.index}，请先运行 python build_index.py")
-                    return
-                matched = query_index(load_index(args.index), args.query, only_gif=bool(args.only_gif))
+            elif index is not None:
+                matched = query_index(index, args.query, only_gif=bool(args.only_gif))
                 idx_offset = ((args.page_start or 1) - 1) * page_size
                 name_counts = {}
                 for d in matched[idx_offset:idx_offset + args.limit]:

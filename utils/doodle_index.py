@@ -1,3 +1,4 @@
+import os
 import re
 import json
 import html
@@ -6,7 +7,8 @@ from urllib.parse import parse_qsl
 
 HOME_URL = "https://doodles.google/"
 SITEMAP_URL = "https://doodles.google/sitemap.xml"
-DEFAULT_INDEX_FILE = "doodles_index.json"
+# 固定放在项目根目录，不随运行时的当前目录变化
+DEFAULT_INDEX_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "doodles_index.json")
 
 _URL_RE = re.compile(r'<url>\s*<loc>([^<]+)</loc>(?:\s*<lastmod>([^<]+)</lastmod>)?', re.S)
 _DATALAYER_RE = re.compile(r"^\s*doodle(Topics|Form|Title|ArtStyle):\s*'(.*)',?\s*$", re.M)
