@@ -81,6 +81,41 @@ if not args.query and not args.retry:
     print("Please provide a query like `topic_tags=foobar`!")
     exit(1)
 
+# 自动检测是否有参数相同的历史目录，有则进入 retry 模式
+if args.query and not args.retry:
+    base_dir = args.dir or "./images"
+    if os.path.exists(base_dir):
+        candidates = []
+        for entry in os.listdir(base_dir):
+            dir_path = os.path.join(base_dir, entry)
+            if not os.path.isdir(dir_path) or entry.endswith('_tmp'):
+                continue
+            info_path = os.path.join(dir_path, 'images_info.json')
+            if not os.path.exists(info_path):
+                continue
+            try:
+                with open(info_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    if isinstance(data, dict) and '_run_params' in data:
+                        params = data['_run_params']
+                        if (params.get('query') == args.query and 
+                            params.get('only_gif') == args.only_gif):
+                            # 从文件夹名提取时间戳（格式：YYYYMMDDHHMMSSmmm_...）
+                            timestamp_match = re.match(r'^(\d{17})_', entry)
+                            if timestamp_match:
+                                candidates.append((timestamp_match.group(1), dir_path))
+            except Exception:
+                pass
+        
+        if candidates:
+            # 取最新的（时间戳最大的）
+            candidates.sort(reverse=True)
+            latest_dir = candidates[0][1]
+            args.retry = latest_dir
+            print(f"🔄 检测到相同参数的历史目录，自动进入补下载模式:")
+            print(f"   📁 {os.path.abspath(latest_dir)}")
+            print(f"   🔍 query={args.query}, only_gif={args.only_gif}\n")
+
 DOODLES_URL = "https://doodles.google/search/"
 IMAGE_SELECTOR = '.doodle-card-img>img' + ('[src$=".gif"]' if args.only_gif else '')
 
@@ -147,7 +182,12 @@ if args.retry:
         exit(1)
 
     with open(info_path, 'r', encoding='utf-8') as json_file:
-        images_info = json.load(json_file)
+        data = json.load(json_file)
+        # 兼容新格式（带 _run_params）和旧格式（纯数组）
+        if isinstance(data, dict) and 'images' in data:
+            images_info = data['images']
+        else:
+            images_info = data
 
     print(f"开始重新下载缺失/不完整的图片: {os.path.abspath(folder)}")
     print(f"共 {len(images_info)} 条记录")
@@ -214,8 +254,12 @@ INDEX_FRESH_SECONDS = 600
 def load_or_update_index(index_file):
     """下载前先增量更新索引；联网失败时退回使用已有索引"""
     exists = os.path.exists(index_file)
-    if not args.update_index or (exists and time.time() - os.path.getmtime(index_file) < INDEX_FRESH_SECONDS):
+    if not args.update_index:
         return load_index(index_file) if exists else None
+    if exists:
+        index = load_index(index_file)
+        if time.time() - index.get('synced_at', 0) < INDEX_FRESH_SECONDS:
+            return index
     if not exists:
         print(f"索引不存在，开始首次构建（约 20 分钟，可 Ctrl+C 中断，下次运行会续上）: {index_file}")
     try:
@@ -244,7 +288,12 @@ def run():
         with tqdm(total=100) as pbar:
             if args.info_file:
                 with open(args.info_file, 'r', encoding='utf-8') as json_file:
-                    images_info = json.load(json_file)
+                    data = json.load(json_file)
+                    # 兼容新格式（带 _run_params）和旧格式（纯数组）
+                    if isinstance(data, dict) and 'images' in data:
+                        images_info = data['images']
+                    else:
+                        images_info = data
                 pbar.update(25)
             elif index is not None:
                 matched = query_index(index, args.query, only_gif=bool(args.only_gif))
@@ -264,7 +313,10 @@ def run():
                 pbar.update(25)
                 os.makedirs(save_folder, exist_ok=True)
                 with open(f"{save_folder}images_info.json", 'w', encoding='utf-8') as json_file:
-                    json.dump(images_info, json_file, ensure_ascii=False, indent=4)
+                    json.dump({
+                        '_run_params': {'query': args.query, 'only_gif': args.only_gif, 'limit': args.limit},
+                        'images': images_info
+                    }, json_file, ensure_ascii=False, indent=4)
             else:
                 # Initialize Scrapling fetcher with built-in anti-detection
                 fetcher = StealthyFetcher()
@@ -445,7 +497,10 @@ def run():
                 os.makedirs(save_folder, exist_ok=True)
 
                 with open(f"{save_folder}images_info.json", 'w', encoding='utf-8') as json_file:
-                    json.dump(images_info, json_file, ensure_ascii=False, indent=4)
+                    json.dump({
+                        '_run_params': {'query': args.query, 'only_gif': args.only_gif, 'limit': args.limit},
+                        'images': images_info
+                    }, json_file, ensure_ascii=False, indent=4)
 
             # 找出所有已存在的文件（用于断点续传）
             existing_files = set()

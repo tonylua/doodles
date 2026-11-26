@@ -39,7 +39,7 @@ def _save(index, index_file):
 
 
 def update_index(index_file, proxy=None, workers=8, full=False):
-    """增量更新索引：只抓新增 / lastmod 变化 / 上次失败的页面。返回更新后的索引。
+    """增量更新索引：只抓新增的页面（已有的不会因 lastmod 变化而重新抓取）。返回更新后的索引。
 
     Ctrl+C 时先保存已抓取的部分，再抛出 KeyboardInterrupt。
     """
@@ -51,8 +51,8 @@ def update_index(index_file, proxy=None, workers=8, full=False):
     # sitemap 更新滞后，补上首页里的最新 doodle（lastmod 记为空，抓过一次后不再重复抓）
     extra = parse_home_links(_get(HOME_URL, proxies) or '') - sitemap.keys()
     sitemap.update(dict.fromkeys(extra, ''))
-    todo = [url for url, lastmod in sitemap.items()
-            if full or url not in doodles or doodles[url].get('lastmod') != lastmod]
+    # sitemap 会批量刷新 lastmod 而页面内容没变，所以只按 URL 是否已存在判断；需要刷新时用 full
+    todo = [url for url in sitemap if full or url not in doodles]
     print(f"更新索引：共 {len(sitemap)} 个详情页（首页补充 {len(extra)} 个），"
           f"已有 {len(doodles)} 条，需抓取 {len(todo)} 个")
 
@@ -79,6 +79,8 @@ def update_index(index_file, proxy=None, workers=8, full=False):
                     if done_count % 200 == 0:
                         _save(index, index_file)
         pool.shutdown()
+        # 只有完整跑完才记录，中断保存的部分索引不算"已同步"，下次运行仍会更新
+        index['synced_at'] = time.time()
     except KeyboardInterrupt:
         print("\n中断，保存已抓取的部分...")
         pool.shutdown(wait=False, cancel_futures=True)
