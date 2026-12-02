@@ -12,7 +12,7 @@ import hashlib
 from tqdm import tqdm
 from utils.file import get_gif_duration, is_single_frame_gif
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageChops
 
 TMP_FOLDER = "./tmp/"
 FONT_FILE = os.path.abspath("./sounso.ttf")  # Use absolute path
@@ -68,6 +68,100 @@ def find_matching_directories(images_dir, topics_set):
     
     return matching_dirs
 
+EDGE_THRESHOLD = 25  # 与边缘背景色的最大差值，容忍 JPEG 压缩噪点
+MIN_CONTENT_RATIO = 0.01  # 裁剪后内容区域占原图比例过小则放弃裁剪（防止误裁）
+TARGET_CONTENT_COVERAGE = 0.5  # 目标内容覆盖率：裁剪+缩放后内容应占最终画面的 50%
+MIN_CONTENT_COVERAGE = 0.3  # 最小内容覆盖率：低于此值触发额外放大
+
+def auto_crop_border(img):
+    """智能检测并裁掉图片四周的纯色边框（白色、黑色或其他纯色）。
+    通过采样四角像素推断背景色，然后裁掉与背景色接近的边缘区域。
+    检测失败时原样返回。"""
+    rgba = img.convert('RGBA')
+    rgb = Image.new('RGB', rgba.size, 'white')
+    rgb.paste(rgba, mask=rgba.split()[3])
+    
+    # 采样四角和四边中点共 8 个点，推断背景色
+    w, h = rgb.size
+    sample_points = [
+        (0, 0), (w-1, 0), (0, h-1), (w-1, h-1),  # 四角
+        (w//2, 0), (w//2, h-1), (0, h//2), (w-1, h//2)  # 四边中点
+    ]
+    
+    # 获取采样颜色（取众数或平均值）
+    colors = [rgb.getpixel(pt) for pt in sample_points]
+    # 简单策略：取第一个角点作为背景色（大多数 doodle 四角都是背景）
+    bg_color = colors[0]
+    
+    # 与背景色做差值运算
+    bg = Image.new('RGB', rgb.size, bg_color)
+    diff = ImageChops.difference(rgb, bg)
+    
+    # 转灰度后按阈值二值化，再求最小外接矩形
+    gray = diff.convert('L')
+    bbox = gray.point(lambda p: 255 if p > EDGE_THRESHOLD else 0).getbbox()
+    
+    if bbox is None:
+        return img  # 整张图都是背景色，不裁剪
+    
+    left, top, right, bottom = bbox
+    content_w, content_h = right - left, bottom - top
+    if content_w <= 0 or content_h <= 0:
+        return img
+    
+    ratio = (content_w * content_h) / (rgb.width * rgb.height)
+    if ratio < MIN_CONTENT_RATIO:
+        return img  # 有效区域过小，可能是误检
+    
+    if bbox == (0, 0, rgb.width, rgb.height):
+        return img  # 没有可裁的边框
+    
+    return img.crop(bbox)
+
+def smart_scale_to_resolution(img, target_size=(1280, 720)):
+    """智能缩放：先裁剪边框，再评估内容占比，如果太小则额外放大。
+    返回缩放后的图片（已在目标尺寸的白色背景上居中）。"""
+    # 1. 裁剪纯色边框
+    cropped = auto_crop_border(img)
+    
+    # 2. 等比缩放到目标尺寸范围内
+    cropped.thumbnail(target_size, Image.Resampling.LANCZOS)
+    
+    # 3. 计算内容占画面的比例
+    target_w, target_h = target_size
+    content_area = cropped.width * cropped.height
+    canvas_area = target_w * target_h
+    coverage = content_area / canvas_area
+    
+    # 4. 如果内容占比太小，额外放大
+    if coverage < MIN_CONTENT_COVERAGE:
+        # 计算需要放大的倍数（目标是达到 TARGET_CONTENT_COVERAGE）
+        scale_factor = (TARGET_CONTENT_COVERAGE / coverage) ** 0.5
+        new_w = int(cropped.width * scale_factor)
+        new_h = int(cropped.height * scale_factor)
+        
+        # 限制最大尺寸不超过目标画布（避免内容被裁切）
+        if new_w > target_w or new_h > target_h:
+            # 重新计算缩放比例
+            scale_factor = min(target_w / cropped.width, target_h / cropped.height) * 0.95
+            new_w = int(cropped.width * scale_factor)
+            new_h = int(cropped.height * scale_factor)
+        
+        cropped = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    
+    # 5. 在白色背景上居中粘贴
+    final_img = Image.new('RGB', target_size, 'white')
+    x = (target_w - cropped.width) // 2
+    y = (target_h - cropped.height) // 2
+    
+    # 处理可能的 alpha 通道
+    if cropped.mode == 'RGBA':
+        final_img.paste(cropped, (x, y), mask=cropped.split()[3])
+    else:
+        final_img.paste(cropped, (x, y))
+    
+    return final_img
+
 def add_text_to_image(image_path, text, output_path):
     """Add text overlay to image using PIL.
     More reliable than FFmpeg's drawtext filter on Windows.
@@ -81,16 +175,9 @@ def add_text_to_image(image_path, text, output_path):
 
         w, h = RESOLUTION  # 1280x720
 
-        # First: scale and pad to final resolution
-        img.thumbnail((w, h), Image.Resampling.LANCZOS)
-        # Create white background at final resolution
-        final_img = Image.new('RGB', (w, h), 'white')
-        # Paste scaled image centered（用 alpha 作蒙版，透明区域变白）
-        x = (w - img.width) // 2
-        y = (h - img.height) // 2
-        mask = img.split()[3] if img.mode == 'RGBA' else None
-        final_img.paste(img, (x, y), mask)
-        
+        # 智能裁剪边框 + 缩放（内容占比过小时自动放大）
+        final_img = smart_scale_to_resolution(img, (w, h))
+
         # Now add text to the final-resolution image
         draw = ImageDraw.Draw(final_img)
         
@@ -140,6 +227,46 @@ def add_text_to_image(image_path, text, output_path):
         final_img.save(output_path)
         return output_path
 
+def detect_gif_crop_box(gif_path):
+    """检测 GIF 第一帧的边框裁剪区域，返回 (x, y, w, h) 供 FFmpeg crop 滤镜使用。
+    检测失败时返回 None（不裁剪）。"""
+    try:
+        img = Image.open(gif_path)
+        img.seek(0)  # 确保是第一帧
+        if img.mode != 'RGB':
+            img = img.convert('RGBA')
+        
+        cropped = auto_crop_border(img)
+        
+        # 如果没有裁剪（返回原图），就不需要 crop 滤镜
+        if cropped.size == img.size:
+            return None
+        
+        # 重新计算边界来获取裁剪参数
+        rgba = img.convert('RGBA')
+        rgb = Image.new('RGB', rgba.size, 'white')
+        rgb.paste(rgba, mask=rgba.split()[3])
+        
+        # 采样背景色
+        w, h = rgb.size
+        bg_color = rgb.getpixel((0, 0))
+        
+        bg = Image.new('RGB', rgb.size, bg_color)
+        diff = ImageChops.difference(rgb, bg)
+        gray = diff.convert('L')
+        bbox = gray.point(lambda p: 255 if p > EDGE_THRESHOLD else 0).getbbox()
+        
+        if bbox:
+            left, top, right, bottom = bbox
+            cw = right - left
+            ch = bottom - top
+            content_ratio = (cw * ch) / (rgb.width * rgb.height)
+            if content_ratio >= MIN_CONTENT_RATIO and bbox != (0, 0, rgb.width, rgb.height):
+                return (left, top, cw, ch)
+        return None
+    except Exception:
+        return None
+
 def convert_image_to_video(image_path, output_video_name, is_gif):
     base_name = os.path.splitext(os.path.basename(image_path))[0]
     base_name = re.sub(r"['\\\"]", " ", base_name) # fix concat issue with special chars
@@ -154,8 +281,20 @@ def convert_image_to_video(image_path, output_video_name, is_gif):
         return temp_video_name  # Return absolute path if already exists and is valid (>50KB)
 
     w, h = RESOLUTION 
-    # Simplified filter: scale then pad (works reliably on Windows)
-    scale_filter = f"scale={w}:{h},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=white"
+    
+    # 检测是否需要裁剪白边（对 GIF 也适用）
+    crop_params = None
+    if is_gif:
+        crop_params = detect_gif_crop_box(image_path)
+    
+    # 构建滤镜链：crop（如需要）-> scale -> pad
+    filters = []
+    if crop_params:
+        x, y, cw, ch = crop_params
+        filters.append(f"crop={cw}:{ch}:{x}:{y}")
+    filters.append(f"scale={w}:{h}")
+    filters.append(f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=white")
+    scale_filter = ",".join(filters)
     
     # Check if it's a single-frame GIF (treat as static image)
     treat_as_static = not is_gif or (is_gif and is_single_frame_gif(image_path))
